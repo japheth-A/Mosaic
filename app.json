@@ -1,9 +1,10 @@
 {
   "expo": {
-    "name": "reactnative",
+    "name": "Mosaic",
+    "description": "A little bit of everything. A lot more of your people.",
     "slug": "reactnative",
     "version": "1.0.0",
-    "orientation": "portrait",
+    "orientation": "default",
     "icon": "./assets/images/icon.png",
     "scheme": "reactnative",
     "userInterfaceStyle": "automatic",
