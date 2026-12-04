@@ -1,656 +1,712 @@
 import { Image } from 'expo-image';
-import { useState } from 'react';
+import * as ImagePicker from 'expo-image-picker';
+import { useCallback, useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
+  KeyboardAvoidingView,
   Modal,
   Platform,
   Pressable,
+  RefreshControl,
   ScrollView,
-  StatusBar,
+  Share,
   StyleSheet,
   Text,
   TextInput,
-  type ImageStyle,
-  useWindowDimensions,
   View,
 } from 'react-native';
+import Animated, { FadeInDown } from 'react-native-reanimated';
 import { SafeAreaView } from 'react-native-safe-area-context';
+
+import ShortPlayer from '@/components/short-player';
+import {
+  addComment,
+  createPost,
+  getComments,
+  getCommunities,
+  getCommunityMemberships,
+  getNotifications,
+  getPosts,
+  markNotificationsRead,
+  removeUploadedMedia,
+  toggleLike,
+  togglePostSave,
+  uploadMedia,
+} from '@/lib/data';
+import { useAuth } from '@/contexts/auth-context';
+import type { Comment, Community, NotificationItem, Post } from '@/lib/types';
 
 const ink = '#202326';
 const muted = '#898D91';
 const paper = '#F7F7F3';
 const accent = '#7158D9';
 
-const imageStyles: Record<string, ImageStyle> = {
-  storyImage: { width: '100%', height: '100%', borderRadius: 26, borderWidth: 2, borderColor: paper },
-  avatar: { width: 38, height: 38, borderRadius: 19, backgroundColor: '#E7E3F8' },
-  greetingAvatar: { position: 'absolute', width: 54, height: 54, borderRadius: 19, borderWidth: 3, borderColor: '#F3F0FF' },
-  postImage: { width: '100%', height: 250, backgroundColor: '#D8DED3' },
-  reactionAvatar: { width: 20, height: 20, borderRadius: 10, borderWidth: 1.5, borderColor: '#FFFFFF' },
-  reactionAvatarOverlap: { marginLeft: -6 },
-  messageAvatar: { width: 48, height: 48, borderRadius: 24, backgroundColor: '#E7E3F8' },
-  composerAvatar: { width: 36, height: 36, borderRadius: 18 },
-  storyModalImage: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 },
-};
+function formatTime(date: string) {
+  const minutes = Math.max(0, Math.floor((Date.now() - new Date(date).getTime()) / 60000));
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  return `${Math.floor(hours / 24)}d ago`;
+}
 
-const stories = [
-  { name: 'Your story', image: '', fresh: false },
-  {
-    name: 'Maya',
-    image: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=160&h=160&fit=crop&crop=faces',
-    fresh: true,
-  },
-  {
-    name: 'Jordan',
-    image: 'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=160&h=160&fit=crop&crop=faces',
-    fresh: true,
-  },
-  {
-    name: 'Amara',
-    image: 'https://images.unsplash.com/photo-1531123897727-8f129e1688ce?w=160&h=160&fit=crop&crop=faces',
-    fresh: true,
-  },
-  {
-    name: 'Leo',
-    image: 'https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?w=160&h=160&fit=crop&crop=faces',
-    fresh: true,
-  },
-  {
-    name: 'Sofia',
-    image: 'https://images.unsplash.com/photo-1524504388940-b1c1722653e1?w=160&h=160&fit=crop&crop=faces',
-    fresh: true,
-  },
-];
-
-const messages = [
-  {
-    name: 'Maya Chen',
-    text: 'Saturday market? I found the cutest little place ✨',
-    time: 'now',
-    image: stories[1].image,
-    unread: true,
-  },
-  {
-    name: 'Weekend hikers',
-    text: 'Jordan: trail looks amazing this morning',
-    time: '8m',
-    image: 'https://images.unsplash.com/photo-1517841905240-472988babdf9?w=160&h=160&fit=crop&crop=faces',
-    unread: true,
-  },
-  {
-    name: 'Amara Okafor',
-    text: 'Sent you a voice note',
-    time: '1h',
-    image: stories[3].image,
-    unread: false,
-  },
-];
-
-type Story = (typeof stories)[number];
-
-function RoundButton({
-  label,
-  onPress,
-  badge,
-}: {
-  label: string;
-  onPress: () => void;
-  badge?: boolean;
-}) {
+function Notice({ message, onDismiss }: { message: string; onDismiss: () => void }) {
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      onPress={onPress}
-      style={({ pressed }) => [styles.roundButton, pressed && styles.pressed]}>
-      <Text style={styles.roundButtonIcon}>✉</Text>
-      {badge && <View style={styles.badge} />}
-    </Pressable>
+    <View style={styles.notice}>
+      <Text style={styles.noticeText}>{message}</Text>
+      <Pressable accessibilityLabel="Dismiss message" onPress={onDismiss}>
+        <Text style={styles.dismiss}>×</Text>
+      </Pressable>
+    </View>
+  );
+}
+
+function PostCard({
+  post,
+  onLike,
+  onSave,
+  onComment,
+  onPlay,
+}: {
+  post: Post;
+  onLike: () => void;
+  onSave: () => void;
+  onComment: () => void;
+  onPlay: () => void;
+}) {
+  const image = post.media_url && post.media_type === 'image';
+  return (
+    <Animated.View entering={FadeInDown.duration(320)} style={styles.postCard}>
+      <View style={styles.postHeader}>
+        {post.author.avatar_url ? (
+          <Image source={{ uri: post.author.avatar_url }} style={styles.avatar} contentFit="cover" />
+        ) : (
+          <View style={[styles.avatar, styles.avatarFallback]}>
+            <Text style={styles.avatarInitial}>{post.author.display_name.slice(0, 1).toUpperCase()}</Text>
+          </View>
+        )}
+        <View style={styles.byline}>
+          <Text style={styles.authorName}>{post.author.display_name}</Text>
+          <Text style={styles.meta}>@{post.author.handle} · {formatTime(post.created_at)}</Text>
+        </View>
+        {post.kind === 'short' && <Text style={styles.shortBadge}>SHORT</Text>}
+      </View>
+      {post.body ? <Text style={styles.body}>{post.body}</Text> : null}
+      {image && (
+        <Image
+          accessibilityLabel="Post image"
+          source={{ uri: post.media_url ?? undefined }}
+          style={styles.postImage}
+          contentFit="cover"
+          transition={180}
+        />
+      )}
+      {post.media_type === 'video' && (
+        <Pressable accessibilityRole="button" onPress={onPlay} style={styles.videoTeaser}>
+          <Text style={styles.playIcon}>▶</Text>
+          <Text style={styles.videoTeaserText}>{post.kind === 'short' ? 'Play short' : 'Play video'}</Text>
+        </Pressable>
+      )}
+      <View style={styles.postActions}>
+        <View style={styles.actionGroup}>
+          <Pressable accessibilityRole="button" accessibilityState={{ selected: post.liked }} onPress={onLike} style={styles.actionButton}>
+            <Text style={[styles.actionIcon, post.liked && styles.likedIcon]}>{post.liked ? '♥' : '♡'}</Text>
+            <Text style={styles.actionCount}>{post.like_count}</Text>
+          </Pressable>
+          <Pressable accessibilityRole="button" onPress={onComment} style={styles.actionButton}>
+            <Text style={styles.actionIcon}>◯</Text>
+            <Text style={styles.actionCount}>{post.comment_count}</Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Share post"
+            onPress={() => void Share.share({ message: `${post.author.display_name}: ${post.body}${post.media_url ? `\n${post.media_url}` : ''}` })}
+            style={styles.actionButton}>
+            <Text style={styles.shareIcon}>↗</Text>
+          </Pressable>
+        </View>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={post.saved ? 'Remove bookmark' : 'Save post'}
+          accessibilityState={{ selected: post.saved }}
+          onPress={onSave}>
+          <Text style={[styles.bookmarkIcon, post.saved && styles.savedIcon]}>{post.saved ? '▣' : '▢'}</Text>
+        </Pressable>
+      </View>
+    </Animated.View>
+  );
+}
+
+function CommentsSheet({
+  post,
+  userId,
+  visible,
+  onClose,
+  onCommented,
+}: {
+  post: Post | null;
+  userId: string;
+  visible: boolean;
+  onClose: () => void;
+  onCommented: () => void;
+}) {
+  const [comments, setComments] = useState<Comment[]>([]);
+  const [draft, setDraft] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const refresh = useCallback(async () => {
+    if (!post) return;
+    try {
+      setComments(await getComments(post.id));
+      setError(null);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Unable to load comments.');
+    } finally {
+      setLoading(false);
+    }
+  }, [post]);
+
+  useEffect(() => {
+    if (visible) void Promise.resolve().then(refresh);
+  }, [refresh, visible]);
+
+  const submit = async () => {
+    if (!post || !draft.trim()) return;
+    setSending(true);
+    setError(null);
+    try {
+      await addComment(userId, post.id, draft.trim());
+      setDraft('');
+      onCommented();
+      await refresh();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Unable to post your comment.');
+    } finally {
+      setSending(false);
+    }
+  };
+
+  return (
+    <Modal animationType="slide" onRequestClose={onClose} presentationStyle="pageSheet" visible={visible}>
+      <SafeAreaView style={styles.sheet} edges={['top', 'bottom']}>
+        <View style={styles.sheetHeader}>
+          <View>
+            <Text style={styles.eyebrow}>KEEP IT GOING</Text>
+            <Text style={styles.sheetTitle}>Comments</Text>
+          </View>
+          <Pressable accessibilityLabel="Close comments" onPress={onClose} style={styles.closeButton}>
+            <Text style={styles.closeText}>×</Text>
+          </Pressable>
+        </View>
+        {error && <Text style={styles.errorText}>{error}</Text>}
+        {loading ? <ActivityIndicator color={accent} /> : (
+          <ScrollView contentContainerStyle={styles.commentList}>
+            {comments.map((comment) => (
+              <View key={comment.id} style={styles.commentRow}>
+                <Text style={styles.commentAuthor}>{comment.author.display_name}</Text>
+                <Text style={styles.commentBody}>{comment.body}</Text>
+              </View>
+            ))}
+            {!comments.length && <Text style={styles.emptyText}>Be the first to add a thought.</Text>}
+          </ScrollView>
+        )}
+        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+          <View style={styles.commentComposer}>
+            <TextInput
+              accessibilityLabel="Write a comment"
+              onChangeText={setDraft}
+              placeholder="Add a kind thought..."
+              placeholderTextColor={muted}
+              style={styles.commentInput}
+              value={draft}
+            />
+            <Pressable disabled={sending || !draft.trim()} onPress={() => void submit()} style={styles.sendButton}>
+              <Text style={styles.sendText}>{sending ? '…' : 'Send'}</Text>
+            </Pressable>
+          </View>
+        </KeyboardAvoidingView>
+      </SafeAreaView>
+    </Modal>
+  );
+}
+
+function NotificationsSheet({ userId, visible, onClose }: { userId: string; visible: boolean; onClose: () => void }) {
+  const [items, setItems] = useState<NotificationItem[]>([]);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!visible) return;
+    let active = true;
+    const load = async () => {
+      setError(null);
+      try {
+        await markNotificationsRead(userId);
+        const notifications = await getNotifications(userId);
+        if (active) setItems(notifications);
+      } catch (cause) {
+        if (active) setError(cause instanceof Error ? cause.message : 'Unable to load notifications.');
+      }
+    };
+    void load();
+    return () => { active = false; };
+  }, [userId, visible]);
+
+  return (
+    <Modal animationType="slide" onRequestClose={onClose} presentationStyle="pageSheet" visible={visible}>
+      <SafeAreaView style={styles.sheet} edges={['top', 'bottom']}>
+        <View style={styles.sheetHeader}>
+          <View>
+            <Text style={styles.eyebrow}>YOUR PEOPLE</Text>
+            <Text style={styles.sheetTitle}>Notifications</Text>
+          </View>
+          <Pressable accessibilityLabel="Close notifications" onPress={onClose} style={styles.closeButton}>
+            <Text style={styles.closeText}>×</Text>
+          </Pressable>
+        </View>
+        {error ? <Text style={styles.errorText}>{error}</Text> : (
+          <ScrollView contentContainerStyle={styles.commentList}>
+            {items.map((item) => (
+              <View key={item.id} style={styles.notificationRow}>
+                <View style={styles.notificationDot} />
+                <View style={styles.notificationCopy}>
+                  <Text style={styles.notificationText}>
+                    <Text style={styles.commentAuthor}>{item.actor?.display_name ?? 'A member'} </Text>
+                    {item.message}
+                  </Text>
+                  <Text style={styles.meta}>{formatTime(item.created_at)}</Text>
+                </View>
+              </View>
+            ))}
+            {!items.length && <Text style={styles.emptyText}>You’re all caught up. New activity will show up here.</Text>}
+          </ScrollView>
+        )}
+      </SafeAreaView>
+    </Modal>
+  );
+}
+
+function CreatePostSheet({
+  visible,
+  communities,
+  memberships,
+  userId,
+  onClose,
+  onCreated,
+}: {
+  visible: boolean;
+  communities: Community[];
+  memberships: Set<string>;
+  userId: string;
+  onClose: () => void;
+  onCreated: () => void;
+}) {
+  const [body, setBody] = useState('');
+  const [mediaUrl, setMediaUrl] = useState('');
+  const [asset, setAsset] = useState<ImagePicker.ImagePickerAsset | null>(null);
+  const [mediaType, setMediaType] = useState<'image' | 'video'>('image');
+  const [kind, setKind] = useState<'post' | 'short'>('post');
+  const [communityId, setCommunityId] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const pickMedia = async () => {
+    setError(null);
+    try {
+      const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!permission.granted) {
+        setError('Allow photo library access to choose an image or video.');
+        return;
+      }
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images', 'videos'],
+        allowsEditing: false,
+        quality: 0.85,
+      });
+      if (result.canceled) return;
+      const selected = result.assets[0];
+      setAsset(selected);
+      setMediaUrl('');
+      const isVideo = selected.type === 'video';
+      setKind(isVideo ? 'short' : 'post');
+      setMediaType(isVideo ? 'video' : 'image');
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Unable to open your photo library.');
+    }
+  };
+
+  const submit = async () => {
+    if (!body.trim()) {
+      setError('Write a few words before you share.');
+      return;
+    }
+    const hasVideo = asset ? asset.type === 'video' : Boolean(mediaUrl.trim()) && mediaType === 'video';
+    if (kind === 'short' && !hasVideo) {
+      setError('A short needs a video. Pick one from your library or paste a public video URL.');
+      return;
+    }
+    if (mediaUrl.trim() && !/^https:\/\//i.test(mediaUrl.trim())) {
+      setError('Media links must use HTTPS.');
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    let uploadedPath: string | null = null;
+    try {
+      if (asset) uploadedPath = await uploadMedia(userId, asset);
+      await createPost(userId, {
+        body: body.trim(),
+        kind,
+        media_url: (uploadedPath ?? mediaUrl.trim()) || null,
+        media_type: asset ? (asset.type === 'video' ? 'video' : 'image') : mediaUrl.trim() ? mediaType : null,
+        community_id: communityId,
+      });
+      setBody('');
+      setMediaUrl('');
+      setAsset(null);
+      setKind('post');
+      setCommunityId(null);
+      onCreated();
+      onClose();
+    } catch (cause) {
+      let message = cause instanceof Error ? cause.message : 'Unable to publish your post.';
+      if (uploadedPath) {
+        try {
+          await removeUploadedMedia(uploadedPath);
+        } catch (cleanupCause) {
+          const cleanupMessage = cleanupCause instanceof Error ? cleanupCause.message : 'Media cleanup failed.';
+          message = `${message} The uploaded media could not be removed: ${cleanupMessage}`;
+        }
+      }
+      setError(message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal animationType="slide" onRequestClose={onClose} presentationStyle="pageSheet" visible={visible}>
+      <SafeAreaView style={styles.sheet} edges={['top', 'bottom']}>
+        <View style={styles.sheetHeader}>
+          <View>
+            <Text style={styles.eyebrow}>MAKE IT A MOMENT</Text>
+            <Text style={styles.sheetTitle}>{kind === 'short' ? 'Share a short' : 'Share something'}</Text>
+          </View>
+          <Pressable accessibilityLabel="Close composer" onPress={onClose} style={styles.closeButton}>
+            <Text style={styles.closeText}>×</Text>
+          </Pressable>
+        </View>
+        {error && <Text style={styles.errorText}>{error}</Text>}
+        <View style={styles.modeRow}>
+          {(['post', 'short'] as const).map((option) => (
+            <Pressable key={option} onPress={() => { setKind(option); setMediaType(option === 'short' ? 'video' : 'image'); }} style={[styles.modeChip, kind === option && styles.modeChipSelected]}>
+              <Text style={[styles.modeText, kind === option && styles.modeTextSelected]}>{option === 'post' ? 'Post' : 'Short video'}</Text>
+            </Pressable>
+          ))}
+        </View>
+        <TextInput
+          accessibilityLabel="Post text"
+          multiline
+          onChangeText={setBody}
+          placeholder="A thought, a photo, a little moment..."
+          placeholderTextColor={muted}
+          style={[styles.commentInput, styles.bodyInput]}
+          value={body}
+        />
+        <Pressable accessibilityRole="button" onPress={() => void pickMedia()} style={styles.pickMediaButton}>
+          <Text style={styles.mediaTypeText}>{asset ? 'Choose different media' : '＋  Add a photo or video'}</Text>
+        </Pressable>
+        {asset && (
+          <View style={styles.selectedMedia}>
+            {asset.type === 'image' ? (
+              <Image source={{ uri: asset.uri }} style={styles.selectedImage} contentFit="cover" />
+            ) : (
+              <View style={styles.selectedVideo}><Text style={styles.playIcon}>▶</Text></View>
+            )}
+            <Text numberOfLines={1} style={styles.selectedMediaName}>{asset.fileName ?? (asset.type === 'video' ? 'Video selected' : 'Image selected')}</Text>
+          </View>
+        )}
+        <TextInput
+          accessibilityLabel={kind === 'short' ? 'Public video URL' : 'Optional media URL'}
+          autoCapitalize="none"
+          keyboardType="url"
+          onChangeText={(value) => { setMediaUrl(value); if (value) setAsset(null); }}
+          placeholder={kind === 'short' ? 'Or paste a public video URL' : 'Or paste a public image/video URL'}
+          placeholderTextColor={muted}
+          style={styles.fieldInput}
+          value={mediaUrl}
+        />
+        {kind === 'post' && !asset && mediaUrl.trim().length > 0 && (
+          <Pressable onPress={() => setMediaType(mediaType === 'image' ? 'video' : 'image')} style={styles.mediaTypeToggle}>
+            <Text style={styles.mediaTypeText}>Media type: {mediaType} · tap to change</Text>
+          </Pressable>
+        )}
+        <Text style={styles.fieldLabel}>Share with a community (optional)</Text>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.modeRow}>
+          <Pressable onPress={() => setCommunityId(null)} style={[styles.modeChip, !communityId && styles.modeChipSelected]}>
+            <Text style={[styles.modeText, !communityId && styles.modeTextSelected]}>Everyone</Text>
+          </Pressable>
+          {communities.filter((community) => memberships.has(community.id)).map((community) => (
+            <Pressable key={community.id} onPress={() => setCommunityId(community.id)} style={[styles.modeChip, communityId === community.id && styles.modeChipSelected]}>
+              <Text style={[styles.modeText, communityId === community.id && styles.modeTextSelected]}>{community.name}</Text>
+            </Pressable>
+          ))}
+          {!communities.some((community) => memberships.has(community.id)) && (
+            <Text style={styles.emptyText}>Join a community in Discover to share with that circle.</Text>
+          )}
+        </ScrollView>
+        <Pressable disabled={busy} onPress={() => void submit()} style={[styles.primaryButton, busy && styles.disabled]}>
+          <Text style={styles.primaryButtonText}>{busy ? 'Sharing…' : 'Share with your circle'}</Text>
+        </Pressable>
+      </SafeAreaView>
+    </Modal>
   );
 }
 
 export default function HomeScreen() {
-  const { width } = useWindowDimensions();
-  const isWide = width >= 768;
-  const [liked, setLiked] = useState(false);
-  const [likedSecond, setLikedSecond] = useState(false);
-  const [saved, setSaved] = useState(false);
-  const [savedSecond, setSavedSecond] = useState(false);
+  const { session } = useAuth();
+  const userId = session?.user.id ?? '';
+  const [posts, setPosts] = useState<Post[]>([]);
+  const [communities, setCommunities] = useState<Community[]>([]);
+  const [memberships, setMemberships] = useState<Set<string>>(new Set());
   const [feed, setFeed] = useState<'For you' | 'Following'>('For you');
-  const [inboxOpen, setInboxOpen] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [composeOpen, setComposeOpen] = useState(false);
-  const [draft, setDraft] = useState('');
-  const [posted, setPosted] = useState(false);
-  const [selectedStory, setSelectedStory] = useState<Story | null>(null);
-  const today = new Date()
-    .toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })
-    .toUpperCase();
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [commentPost, setCommentPost] = useState<Post | null>(null);
+  const [shortPost, setShortPost] = useState<Post | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const refresh = useCallback(async () => {
+    if (!userId) return;
+    setError(null);
+    try {
+      const [nextPosts, nextCommunities, nextMemberships] = await Promise.all([
+        getPosts(userId, feed === 'Following'),
+        getCommunities(),
+        getCommunityMemberships(userId),
+      ]);
+      setPosts(nextPosts);
+      setCommunities(nextCommunities);
+      setMemberships(nextMemberships);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Unable to load your feed.');
+    }
+  }, [feed, userId]);
+
+  useEffect(() => {
+    let active = true;
+    void Promise.resolve().then(refresh).finally(() => {
+      if (active) setLoading(false);
+    });
+    return () => { active = false; };
+  }, [refresh]);
+
+  const onRefresh = async () => {
+    setRefreshing(true);
+    await refresh();
+    setRefreshing(false);
+  };
+
+  const changePost = async (post: Post, field: 'liked' | 'saved') => {
+    const oldValue = post[field];
+    setPosts((current) => current.map((item) => item.id === post.id
+      ? { ...item, [field]: !oldValue, ...(field === 'liked' ? { like_count: item.like_count + (oldValue ? -1 : 1) } : {}) }
+      : item));
+    try {
+      if (field === 'liked') await toggleLike(userId, post.id, oldValue);
+      else await togglePostSave(userId, post.id, oldValue);
+    } catch (cause) {
+      setPosts((current) => current.map((item) => item.id === post.id
+        ? { ...item, [field]: oldValue, ...(field === 'liked' ? { like_count: item.like_count + (oldValue ? 1 : -1) } : {}) }
+        : item));
+      setError(cause instanceof Error ? cause.message : 'Unable to update this post.');
+    }
+  };
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top']}>
-      <StatusBar barStyle="dark-content" />
-      <View style={styles.page}>
-        <ScrollView
-          showsVerticalScrollIndicator={false}
-          contentContainerStyle={[
-            styles.scrollContent,
-            isWide ? styles.scrollContentWide : { maxWidth: width, paddingHorizontal: 12 },
-          ]}>
-          <View style={styles.header}>
-            <View style={styles.brandLockup}>
-              <View style={styles.brandMark}>
-                <View style={styles.brandDotOne} />
-                <View style={styles.brandDotTwo} />
-                <View style={styles.brandDotThree} />
-              </View>
-              <Text style={styles.brand}>mosaic</Text>
-            </View>
-            <RoundButton label="Open messages" onPress={() => setInboxOpen(true)} badge />
+      <ScrollView
+        contentContainerStyle={styles.page}
+        refreshControl={<RefreshControl onRefresh={() => void onRefresh()} refreshing={refreshing} tintColor={accent} />}
+        showsVerticalScrollIndicator={false}>
+        <View style={styles.header}>
+          <View style={styles.brandLockup}>
+            <View style={styles.brandMark}><View style={styles.brandDotOne} /><View style={styles.brandDotTwo} /><View style={styles.brandDotThree} /></View>
+            <Text style={styles.brand}>mosaic</Text>
           </View>
-
-          <View style={styles.greetingCard}>
-            <View style={styles.greetingCopy}>
-              <Text style={styles.greetingEyebrow}>{today}</Text>
-              <Text style={styles.headline}>
-                Your world,{'\n'}<Text style={styles.headlineAccent}>together.</Text>
-              </Text>
-              <Text style={styles.subheadline}>A little bit of everything. A lot more of your people.</Text>
-            </View>
-            <View style={styles.greetingArt} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-              <Image source={{ uri: stories[1].image }} style={[imageStyles.greetingAvatar, styles.greetingAvatarOne]} contentFit="cover" />
-              <Image source={{ uri: stories[2].image }} style={[imageStyles.greetingAvatar, styles.greetingAvatarTwo]} contentFit="cover" />
-              <View style={styles.greetingSparkle}>
-                <Text style={styles.greetingSparkleText}>✦</Text>
-              </View>
-              <View style={styles.greetingOrb} />
-            </View>
-          </View>
-
-          <View style={styles.sectionHeading}>
-            <Text style={styles.sectionTitle}>Your circle</Text>
-            <Pressable onPress={() => setComposeOpen(true)} style={styles.seeAllButton}>
-              <Text style={styles.seeAll}>Add a story</Text>
-              <Text style={styles.seeAllArrow}>＋</Text>
-            </Pressable>
-          </View>
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.stories}>
-            {stories.map((story, index) => (
-              <Pressable
-                key={story.name}
-                accessibilityRole="button"
-                accessibilityLabel={story.name === 'Your story' ? 'Add to your story' : `View ${story.name}'s story`}
-                onPress={() => (index === 0 ? setComposeOpen(true) : setSelectedStory(story))}
-                style={styles.storyItem}>
-                <View style={[styles.storyRing, story.fresh && styles.storyRingFresh]}>
-                  {story.image ? (
-                    <Image source={{ uri: story.image }} style={imageStyles.storyImage} contentFit="cover" />
-                  ) : (
-                    <View style={styles.storyPlaceholder}>
-                      <Text style={styles.storyPlus}>＋</Text>
-                    </View>
-                  )}
-                  {story.fresh && <View style={styles.storyOnline} />}
-                </View>
-                <Text numberOfLines={1} style={styles.storyName}>
-                  {story.name}
-                </Text>
-              </Pressable>
-            ))}
-          </ScrollView>
-
-          <View style={styles.feedHeading}>
-            <View>
-              <Text style={styles.eyebrow}>THE GOOD STUFF</Text>
-              <Text style={styles.sectionTitle}>Your feed</Text>
-            </View>
-            <View style={styles.feedSwitch}>
-              {(['For you', 'Following'] as const).map((option) => (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: feed === option }}
-                  key={option}
-                  onPress={() => setFeed(option)}
-                  style={[styles.feedOption, feed === option && styles.feedOptionSelected]}>
-                  <Text style={[styles.feedOptionText, feed === option && styles.feedOptionTextSelected]}>
-                    {option}
-                  </Text>
-                </Pressable>
-              ))}
-            </View>
-          </View>
-
-          {posted && (
-            <View style={styles.postedNote}>
-              <Text style={styles.postedNoteText}>Your update is in the mix ✨</Text>
-              <Pressable onPress={() => setPosted(false)} accessibilityLabel="Dismiss update">
-                <Text style={styles.postedDismiss}>×</Text>
-              </Pressable>
-            </View>
-          )}
-
-          <View style={styles.postCard}>
-            <View style={styles.postHeader}>
-              <Image
-                source={{ uri: stories[1].image }}
-                style={imageStyles.avatar}
-                contentFit="cover"
-                transition={150}
-              />
-              <View style={styles.postByline}>
-                <View style={styles.nameLine}>
-                  <Text style={styles.postName}>Maya Chen</Text>
-                  <Text style={styles.verified}>✦</Text>
-                </View>
-                <Text style={styles.postMeta}>Portland, OR · 12 min ago</Text>
-              </View>
-              <Pressable accessibilityRole="button" accessibilityLabel="More post options" style={styles.moreButton}>
-                <Text style={styles.moreIcon}>•••</Text>
-              </Pressable>
-            </View>
-
-            <Image
-              source={{
-                uri: 'https://images.unsplash.com/photo-1470252649378-9c29740c9fa8?w=1000&h=820&fit=crop',
-              }}
-              style={[imageStyles.postImage, isWide && styles.postImageWide]}
-              contentFit="cover"
-              transition={250}
-              accessibilityLabel="Sunrise over a misty mountain landscape"
-            />
-            <View style={styles.postContent}>
-              <View style={styles.postActions}>
-                <View style={styles.actionGroup}>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={liked ? 'Unlike post' : 'Like post'}
-                    accessibilityState={{ selected: liked }}
-                    onPress={() => setLiked(!liked)}
-                    style={styles.actionButton}>
-                    <Text style={[styles.actionIcon, liked && styles.likedIcon]}>{liked ? '♥' : '♡'}</Text>
-                    <Text style={styles.actionCount}>{liked ? '249' : '248'}</Text>
-                  </Pressable>
-                  <Pressable accessibilityRole="button" accessibilityLabel="View 18 comments" style={styles.actionButton}>
-                    <Text style={styles.actionIcon}>◯</Text>
-                    <Text style={styles.actionCount}>18</Text>
-                  </Pressable>
-                  <Pressable accessibilityRole="button" accessibilityLabel="Share post" style={styles.actionButton}>
-                    <Text style={styles.shareIcon}>↗</Text>
-                  </Pressable>
-                </View>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={saved ? 'Remove bookmark' : 'Bookmark post'}
-                  accessibilityState={{ selected: saved }}
-                  onPress={() => setSaved(!saved)}>
-                  <Text style={[styles.bookmarkIcon, saved && styles.savedIcon]}>{saved ? '▣' : '▢'}</Text>
-                </Pressable>
-              </View>
-              <Text style={styles.caption}>
-                <Text style={styles.captionName}>Maya Chen </Text>
-                Took the long way home. Always take the long way home. 🌿
-              </Text>
-              <View style={styles.postFooter}>
-                <View style={styles.reactionFaces}>
-                  <Image source={{ uri: stories[2].image }} style={imageStyles.reactionAvatar} contentFit="cover" />
-                  <Image source={{ uri: stories[3].image }} style={[imageStyles.reactionAvatar, imageStyles.reactionAvatarOverlap]} contentFit="cover" />
-                  <View style={[imageStyles.reactionAvatar, styles.reactionMore]}>
-                    <Text style={styles.reactionMoreText}>+4</Text>
-                  </View>
-                </View>
-                <Text style={styles.reactionCopy}>Your people loved this</Text>
-              </View>
-            </View>
-          </View>
-
-          <View style={styles.secondPostCard}>
-            <View style={styles.postHeader}>
-              <Image
-                source={{ uri: stories[3].image }}
-                style={imageStyles.avatar}
-                contentFit="cover"
-                transition={150}
-              />
-              <View style={styles.postByline}>
-                <View style={styles.nameLine}>
-                  <Text style={styles.postName}>Amara Okafor</Text>
-                  <Text style={styles.verified}>✦</Text>
-                </View>
-                <Text style={styles.postMeta}>Brooklyn, NY · 38 min ago</Text>
-              </View>
-              <Pressable accessibilityRole="button" accessibilityLabel="More post options" style={styles.moreButton}>
-                <Text style={styles.moreIcon}>•••</Text>
-              </Pressable>
-            </View>
-
-            <View style={styles.weekendCard}>
-              <Image
-                source={{ uri: 'https://images.unsplash.com/photo-1529156069898-49953e39b3ac?w=1000&h=820&fit=crop' }}
-                style={styles.weekendImage}
-                contentFit="cover"
-              />
-              <View style={styles.weekendShade} />
-              <View style={styles.weekendCopy}>
-                <Text style={styles.weekendEyebrow}>SATURDAY PLANS</Text>
-                <Text style={styles.weekendTitle}>The neighborhood table</Text>
-                <Text style={styles.weekendText}>Good food, no agenda, everyone welcome.</Text>
-                <View style={styles.rsvpRow}>
-                  <View style={styles.rsvpFaces}>
-                    <Image source={{ uri: stories[1].image }} style={imageStyles.reactionAvatar} contentFit="cover" />
-                    <Image source={{ uri: stories[2].image }} style={styles.overlapAvatar} contentFit="cover" />
-                    <Image source={{ uri: stories[4].image }} style={styles.overlapAvatar} contentFit="cover" />
-                  </View>
-                  <Text style={styles.rsvpCount}>12 friends are going</Text>
-                </View>
-              </View>
-              <Pressable style={styles.rsvpButton} accessibilityRole="button">
-                <Text style={styles.rsvpText}>I’m going</Text>
-              </Pressable>
-            </View>
-
-            <View style={styles.postContent}>
-              <View style={styles.postActions}>
-                <View style={styles.actionGroup}>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={likedSecond ? 'Unlike post' : 'Like post'}
-                    accessibilityState={{ selected: likedSecond }}
-                    onPress={() => setLikedSecond(!likedSecond)}
-                    style={styles.actionButton}>
-                    <Text style={[styles.actionIcon, likedSecond && styles.likedIcon]}>{likedSecond ? '♥' : '♡'}</Text>
-                    <Text style={styles.actionCount}>{likedSecond ? '87' : '86'}</Text>
-                  </Pressable>
-                  <Pressable accessibilityRole="button" accessibilityLabel="View 7 comments" style={styles.actionButton}>
-                    <Text style={styles.actionIcon}>◯</Text>
-                    <Text style={styles.actionCount}>7</Text>
-                  </Pressable>
-                </View>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={savedSecond ? 'Remove bookmark' : 'Bookmark post'}
-                  accessibilityState={{ selected: savedSecond }}
-                  onPress={() => setSavedSecond(!savedSecond)}>
-                  <Text style={[styles.bookmarkIcon, savedSecond && styles.savedIcon]}>{savedSecond ? '▣' : '▢'}</Text>
-                </Pressable>
-              </View>
-              <Text style={styles.caption}>
-                <Text style={styles.captionName}>Amara Okafor </Text>
-                Bringing the whole circle together. Tell me your favorite thing to share.
-              </Text>
-            </View>
-          </View>
-
-          <Pressable style={styles.createCard} onPress={() => setComposeOpen(true)}>
-            <View style={styles.createIconWrap}>
-              <Text style={styles.createIcon}>＋</Text>
-            </View>
-            <View style={styles.createCopy}>
-              <Text style={styles.createTitle}>Add to the conversation</Text>
-              <Text style={styles.createSubtext}>A thought, a photo, a little moment.</Text>
-            </View>
-            <Text style={styles.createArrow}>↗</Text>
+          <Pressable accessibilityRole="button" accessibilityLabel="Open notifications" onPress={() => setNotificationsOpen(true)} style={styles.bellButton}>
+            <Text style={styles.bellIcon}>♧</Text>
           </Pressable>
-
-          <Text style={styles.footerTagline}>ONE PLACE. ALL YOUR PEOPLE.</Text>
-        </ScrollView>
-      </View>
-
-      <Modal visible={inboxOpen} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setInboxOpen(false)}>
-        <SafeAreaView style={styles.modalSafe} edges={['top', 'bottom']}>
-          <View style={styles.modalHeader}>
-            <View>
-              <Text style={styles.eyebrow}>STAY CLOSE</Text>
-              <Text style={styles.modalTitle}>Messages</Text>
-            </View>
-            <Pressable onPress={() => setInboxOpen(false)} style={styles.modalClose} accessibilityLabel="Close messages">
-              <Text style={styles.modalCloseText}>×</Text>
-            </Pressable>
-          </View>
-          <View style={styles.searchBox}>
-            <Text style={styles.searchIcon}>⌕</Text>
-            <TextInput placeholder="Search conversations" placeholderTextColor={muted} style={styles.searchInput} />
-          </View>
-          <ScrollView contentContainerStyle={styles.messageList}>
-            {messages.map((message) => (
-              <Pressable key={message.name} style={styles.messageRow}>
-                <Image source={{ uri: message.image }} style={imageStyles.messageAvatar} contentFit="cover" />
-                <View style={styles.messageCopy}>
-                  <View style={styles.messageTopline}>
-                    <Text style={styles.messageName}>{message.name}</Text>
-                    <Text style={styles.messageTime}>{message.time}</Text>
-                  </View>
-                  <Text numberOfLines={1} style={styles.messagePreview}>{message.text}</Text>
-                </View>
-                {message.unread && <View style={styles.unreadDot} />}
-              </Pressable>
-            ))}
-          </ScrollView>
-          <View style={styles.inboxFooter}>
-            <Text style={styles.inboxFooterText}>Good conversations make a good day.</Text>
-          </View>
-        </SafeAreaView>
-      </Modal>
-
-      <Modal visible={composeOpen} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setComposeOpen(false)}>
-        <SafeAreaView style={styles.modalSafe} edges={['top', 'bottom']}>
-          <View style={styles.modalHeader}>
-            <View>
-              <Text style={styles.eyebrow}>MAKE IT A MOMENT</Text>
-              <Text style={styles.modalTitle}>Share something</Text>
-            </View>
-            <Pressable onPress={() => setComposeOpen(false)} style={styles.modalClose} accessibilityLabel="Close composer">
-              <Text style={styles.modalCloseText}>×</Text>
-            </Pressable>
-          </View>
-          <View style={styles.composerBox}>
-            <Image source={{ uri: stories[0].image || stories[1].image }} style={imageStyles.composerAvatar} contentFit="cover" />
-            <TextInput
-              accessibilityLabel="Write a post"
-              multiline
-              placeholder="What’s on your mind?"
-              placeholderTextColor={muted}
-              value={draft}
-              onChangeText={setDraft}
-              style={styles.composerInput}
-              textAlignVertical="top"
-            />
-          </View>
-          <View style={styles.composerTools}>
-            <Text style={styles.composerTool}>▧  Photo</Text>
-            <Text style={styles.composerTool}>◉  Feeling</Text>
-            <Text style={styles.composerTool}>⌖  Place</Text>
-          </View>
-          <Pressable
-            accessibilityRole="button"
-            disabled={!draft.trim()}
-            onPress={() => {
-              setPosted(true);
-              setDraft('');
-              setComposeOpen(false);
-            }}
-            style={[styles.publishButton, !draft.trim() && styles.publishButtonDisabled]}>
-            <Text style={styles.publishText}>Share with your circle</Text>
-            <Text style={styles.publishArrow}>↗</Text>
-          </Pressable>
-        </SafeAreaView>
-      </Modal>
-
-      <Modal visible={!!selectedStory} animationType="fade" transparent onRequestClose={() => setSelectedStory(null)}>
-        <View style={styles.storyModal}>
-          {selectedStory?.image ? (
-            <Image source={{ uri: selectedStory.image }} style={imageStyles.storyModalImage} contentFit="cover" />
-          ) : null}
-          <View style={styles.storyModalShade} />
-          <SafeAreaView style={styles.storyModalContent} edges={['top', 'bottom']}>
-            <View style={styles.storyModalHeader}>
-              <Text style={styles.storyModalName}>{selectedStory?.name}’s story</Text>
-              <Pressable onPress={() => setSelectedStory(null)} accessibilityLabel="Close story">
-                <Text style={styles.storyModalClose}>×</Text>
-              </Pressable>
-            </View>
-            <View style={styles.storyModalCenter}>
-              <Text style={styles.storyModalEmoji}>✦</Text>
-              <Text style={styles.storyModalPrompt}>Little moments, shared with your circle.</Text>
-            </View>
-            <View style={styles.storyReply}>
-              <TextInput placeholder="Send a reply..." placeholderTextColor="#FFFFFFB0" style={styles.storyReplyInput} />
-              <Text style={styles.storyReplySend}>↗</Text>
-            </View>
-          </SafeAreaView>
         </View>
-      </Modal>
+
+        <Animated.View entering={FadeInDown.duration(420)} style={styles.welcomeCard}>
+          <Text style={styles.eyebrow}>A LITTLE SPACE FOR YOUR PEOPLE</Text>
+          <Text style={styles.headline}>Your world,{'\n'}<Text style={styles.headlineAccent}>together.</Text></Text>
+          <Text style={styles.welcomeText}>Share a moment, catch up, and find your circle.</Text>
+          <Pressable onPress={() => setComposeOpen(true)} style={styles.createButton}>
+            <Text style={styles.createButtonText}>＋  Share a moment</Text>
+          </Pressable>
+        </Animated.View>
+
+        <View style={styles.feedHeading}>
+          <View>
+            <Text style={styles.eyebrow}>THE GOOD STUFF</Text>
+            <Text style={styles.sectionTitle}>Your feed</Text>
+          </View>
+          <View style={styles.feedSwitch}>
+            {(['For you', 'Following'] as const).map((option) => (
+              <Pressable key={option} accessibilityRole="button" accessibilityState={{ selected: feed === option }} onPress={() => setFeed(option)} style={[styles.feedOption, feed === option && styles.feedOptionSelected]}>
+                <Text style={[styles.feedOptionText, feed === option && styles.feedOptionTextSelected]}>{option}</Text>
+              </Pressable>
+            ))}
+          </View>
+        </View>
+
+        {error && <Notice message={error} onDismiss={() => setError(null)} />}
+        {loading ? <ActivityIndicator color={accent} style={styles.loader} /> : (
+          posts.map((post) => (
+            <PostCard
+              key={post.id}
+              post={post}
+              onLike={() => void changePost(post, 'liked')}
+              onSave={() => void changePost(post, 'saved')}
+              onComment={() => setCommentPost(post)}
+              onPlay={() => setShortPost(post)}
+            />
+          ))
+        )}
+        {!loading && !posts.length && (
+          <View style={styles.emptyCard}>
+            <Text style={styles.emptyTitle}>{feed === 'Following' ? 'Your circle is just getting started.' : 'Your feed is ready for its first moment.'}</Text>
+            <Text style={styles.emptyText}>{feed === 'Following' ? 'Find people in Discover, then their updates will appear here.' : 'Share something with your people to get the conversation going.'}</Text>
+            {feed === 'For you' && <Pressable onPress={() => setComposeOpen(true)} style={styles.emptyAction}><Text style={styles.emptyActionText}>Create a post</Text></Pressable>}
+          </View>
+        )}
+        <Text style={styles.footerTagline}>ONE PLACE. ALL YOUR PEOPLE.</Text>
+      </ScrollView>
+
+      <CreatePostSheet
+        communities={communities}
+        memberships={memberships}
+        onClose={() => setComposeOpen(false)}
+        onCreated={() => void refresh()}
+        userId={userId}
+        visible={composeOpen}
+      />
+      <NotificationsSheet userId={userId} visible={notificationsOpen} onClose={() => setNotificationsOpen(false)} />
+      <CommentsSheet
+        post={commentPost}
+        userId={userId}
+        visible={commentPost !== null}
+        onClose={() => setCommentPost(null)}
+        onCommented={() => {
+          if (!commentPost) return;
+          setPosts((current) => current.map((post) => post.id === commentPost.id
+            ? { ...post, comment_count: post.comment_count + 1 }
+            : post));
+        }}
+      />
+      {shortPost && <ShortPlayer post={shortPost} onClose={() => setShortPost(null)} />}
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: paper },
-  page: { flex: 1, alignItems: 'center', backgroundColor: paper },
-  scrollContent: { width: '100%', maxWidth: 620, paddingHorizontal: 22, paddingBottom: Platform.OS === 'web' ? 100 : 34 },
-  scrollContentWide: { maxWidth: 1120, paddingHorizontal: 48 },
-  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingTop: 8, paddingBottom: 22 },
-  brandLockup: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  brandMark: { width: 30, height: 30, borderRadius: 11, backgroundColor: accent, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 2 },
-  brandDotOne: { width: 5, height: 13, borderRadius: 5, backgroundColor: '#FFFFFF' },
-  brandDotTwo: { width: 5, height: 18, borderRadius: 5, backgroundColor: '#D6CEFF' },
-  brandDotThree: { width: 5, height: 10, borderRadius: 5, backgroundColor: '#A99AFF' },
-  brand: { color: ink, fontSize: 22, fontWeight: '800', letterSpacing: -1.1 },
-  roundButton: { width: 42, height: 42, borderRadius: 21, alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#EFEFEB' },
-  roundButtonIcon: { color: ink, fontSize: 21, fontWeight: '500', transform: [{ rotate: '-45deg' }] },
-  badge: { position: 'absolute', top: 8, right: 8, width: 8, height: 8, borderRadius: 4, backgroundColor: '#FF7C69', borderWidth: 1, borderColor: '#FFFFFF' },
-  greetingCard: {
-    minHeight: 150,
-    flexDirection: 'row',
-    alignItems: 'center',
-    overflow: 'hidden',
-    borderRadius: 23,
-    paddingLeft: 18,
-    paddingRight: 10,
-    paddingVertical: 16,
-    marginBottom: 24,
-    backgroundColor: '#EFECFC',
-  },
-  greetingCopy: { flex: 1, zIndex: 1 },
-  greetingEyebrow: { color: '#7466B5', fontSize: 9, fontWeight: '800', letterSpacing: 1.2 },
-  greetingArt: { width: 100, height: 112, position: 'relative' },
-  greetingAvatarOne: { top: 8, left: 3, transform: [{ rotate: '-9deg' }] },
-  greetingAvatarTwo: { top: 40, left: 39, transform: [{ rotate: '9deg' }] },
-  greetingSparkle: { position: 'absolute', top: 0, right: 4, width: 28, height: 28, borderRadius: 10, alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFFFFF' },
-  greetingSparkleText: { color: accent, fontSize: 15 },
-  greetingOrb: { position: 'absolute', left: 6, bottom: 1, width: 13, height: 13, borderRadius: 7, backgroundColor: '#F7A58C', borderWidth: 2, borderColor: '#EFECFC' },
-  eyebrow: { color: muted, fontSize: 10, fontWeight: '800', letterSpacing: 1.5 },
-  headline: { color: ink, fontSize: 28, lineHeight: 31, fontWeight: '700', letterSpacing: -1.2, marginTop: 8 },
+  page: { width: '100%', maxWidth: 700, alignSelf: 'center', paddingHorizontal: 16, paddingBottom: 36 },
+  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingTop: 14, paddingBottom: 18 },
+  brandLockup: { flexDirection: 'row', alignItems: 'center', gap: 9 },
+  brandMark: { width: 31, height: 31, borderRadius: 11, backgroundColor: '#ECE8FA', justifyContent: 'center', alignItems: 'center', flexDirection: 'row', gap: 1 },
+  brandDotOne: { width: 5, height: 14, borderRadius: 4, backgroundColor: accent, transform: [{ rotate: '-25deg' }] },
+  brandDotTwo: { width: 5, height: 18, borderRadius: 4, backgroundColor: '#A99AE7' },
+  brandDotThree: { width: 5, height: 12, borderRadius: 4, backgroundColor: '#D0C8F3', transform: [{ rotate: '25deg' }] },
+  brand: { color: ink, fontSize: 22, fontWeight: '800', letterSpacing: -1 },
+  bellButton: { width: 40, height: 40, borderRadius: 14, backgroundColor: '#ECE8FA', alignItems: 'center', justifyContent: 'center' },
+  bellIcon: { color: accent, fontSize: 22 },
+  welcomeCard: { padding: 21, minHeight: 230, borderRadius: 23, backgroundColor: '#EAE5FA', overflow: 'hidden' },
+  eyebrow: { color: muted, fontSize: 10, fontWeight: '800', letterSpacing: 1.4 },
+  headline: { color: ink, fontSize: 32, lineHeight: 34, fontWeight: '700', letterSpacing: -1.3, marginTop: 12 },
   headlineAccent: { color: accent },
-  subheadline: { maxWidth: 225, color: '#77717F', fontSize: 11, lineHeight: 16, marginTop: 7, letterSpacing: 0.05 },
-  sectionHeading: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 },
-  sectionTitle: { color: ink, fontSize: 18, fontWeight: '700', letterSpacing: -0.45 },
-  seeAllButton: { flexDirection: 'row', alignItems: 'center', gap: 7 },
-  seeAll: { color: accent, fontSize: 12, fontWeight: '700' },
-  seeAllArrow: { color: accent, fontSize: 18, fontWeight: '400' },
-  stories: { gap: 14, paddingBottom: 25 },
-  storyItem: { width: 58, alignItems: 'center', gap: 6 },
-  storyRing: { width: 58, height: 58, borderRadius: 29, padding: 3, backgroundColor: '#E8E8E3', position: 'relative' },
-  storyRingFresh: { backgroundColor: accent },
-  storyPlaceholder: { flex: 1, alignItems: 'center', justifyContent: 'center', borderRadius: 26, backgroundColor: '#ECEBF5' },
-  storyPlus: { fontSize: 22, color: accent, fontWeight: '400', marginTop: -2 },
-  storyOnline: { position: 'absolute', right: 1, bottom: 1, width: 11, height: 11, borderRadius: 6, backgroundColor: '#66C89A', borderWidth: 2, borderColor: paper },
-  storyName: { width: 64, color: '#666A6C', fontSize: 11, textAlign: 'center' },
-  feedHeading: { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', marginBottom: 13 },
-  feedSwitch: { flexDirection: 'row', backgroundColor: '#ECECE7', borderRadius: 12, padding: 3 },
-  feedOption: { paddingHorizontal: 11, paddingVertical: 7, borderRadius: 9 },
-  feedOptionSelected: { backgroundColor: '#FFFFFF', shadowColor: '#000000', shadowOpacity: 0.05, shadowRadius: 4, shadowOffset: { width: 0, height: 2 }, elevation: 1 },
-  feedOptionText: { color: '#85888A', fontSize: 10, fontWeight: '600' },
+  welcomeText: { color: '#666A68', fontSize: 12, marginTop: 8 },
+  createButton: { alignSelf: 'flex-start', paddingHorizontal: 13, paddingVertical: 10, borderRadius: 12, backgroundColor: '#FFFFFF', marginTop: 17 },
+  createButtonText: { color: accent, fontSize: 12, fontWeight: '700' },
+  feedHeading: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', marginTop: 26, marginBottom: 12 },
+  sectionTitle: { color: ink, fontSize: 20, fontWeight: '700', letterSpacing: -0.5, marginTop: 4 },
+  feedSwitch: { flexDirection: 'row', gap: 4, padding: 3, borderRadius: 12, backgroundColor: '#EDEDE8' },
+  feedOption: { paddingHorizontal: 10, paddingVertical: 7, borderRadius: 9 },
+  feedOptionSelected: { backgroundColor: '#FFFFFF' },
+  feedOptionText: { color: muted, fontSize: 10, fontWeight: '600' },
   feedOptionTextSelected: { color: ink },
-  postedNote: { backgroundColor: '#ECE8FF', borderRadius: 12, paddingHorizontal: 14, paddingVertical: 10, flexDirection: 'row', justifyContent: 'space-between', marginBottom: 12 },
-  postedNoteText: { color: '#5B48B0', fontSize: 12, fontWeight: '600' },
-  postedDismiss: { color: '#5B48B0', fontSize: 16, marginTop: -4 },
-  postCard: { backgroundColor: '#FFFFFF', borderRadius: 22, overflow: 'hidden', borderWidth: 1, borderColor: '#EFEFEB' },
-  secondPostCard: { backgroundColor: '#FFFFFF', borderRadius: 22, overflow: 'hidden', borderWidth: 1, borderColor: '#EFEFEB', marginTop: 14 },
-  weekendCard: { height: 260, marginHorizontal: 12, borderRadius: 17, overflow: 'hidden', backgroundColor: '#DDD8CF' },
-  weekendImage: { position: 'absolute', width: '100%', height: '100%' },
-  weekendShade: { position: 'absolute', width: '100%', height: '100%', backgroundColor: '#1E1D254F' },
-  weekendCopy: { position: 'absolute', left: 18, right: 18, bottom: 16 },
-  weekendEyebrow: { color: '#FFFFFFD9', fontSize: 9, fontWeight: '800', letterSpacing: 1.4 },
-  weekendTitle: { color: '#FFFFFF', fontSize: 23, lineHeight: 27, fontWeight: '800', letterSpacing: -0.7, marginTop: 5 },
-  weekendText: { color: '#FFFFFFE0', fontSize: 11, marginTop: 5 },
-  rsvpRow: { flexDirection: 'row', alignItems: 'center', marginTop: 12 },
-  rsvpFaces: { flexDirection: 'row', alignItems: 'center' },
-  overlapAvatar: { width: 20, height: 20, borderRadius: 10, borderWidth: 1.5, borderColor: '#FFFFFF', marginLeft: -6 },
-  rsvpCount: { color: '#FFFFFF', fontSize: 10, fontWeight: '700', marginLeft: 7 },
-  rsvpButton: { position: 'absolute', top: 12, right: 12, backgroundColor: '#FFFFFF', borderRadius: 11, paddingHorizontal: 12, paddingVertical: 8 },
-  rsvpText: { color: accent, fontSize: 10, fontWeight: '800' },
-  postImageWide: { height: 520 },
-  postHeader: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, paddingVertical: 12 },
-  postByline: { flex: 1, marginLeft: 10, gap: 3 },
-  nameLine: { flexDirection: 'row', alignItems: 'center', gap: 5 },
-  postName: { color: ink, fontSize: 12, fontWeight: '700' },
-  verified: { color: accent, fontSize: 11 },
-  postMeta: { color: muted, fontSize: 11 },
-  moreButton: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
-  moreIcon: { color: '#818587', fontSize: 14, letterSpacing: 1 },
-  postContent: { paddingHorizontal: 15, paddingBottom: 13 },
-  postActions: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingTop: 11, paddingBottom: 8 },
-  actionGroup: { flexDirection: 'row', alignItems: 'center', gap: 17 },
+  postCard: { backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#EFEFEB', borderRadius: 20, padding: 13, marginBottom: 13, overflow: 'hidden' },
+  postHeader: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 11 },
+  avatar: { width: 41, height: 41, borderRadius: 15 },
+  avatarFallback: { backgroundColor: '#ECE8FA', alignItems: 'center', justifyContent: 'center' },
+  avatarInitial: { color: accent, fontWeight: '800' },
+  byline: { flex: 1, gap: 3 },
+  authorName: { color: ink, fontSize: 13, fontWeight: '700' },
+  meta: { color: muted, fontSize: 10 },
+  shortBadge: { color: accent, backgroundColor: '#F1EFFA', borderRadius: 8, paddingHorizontal: 8, paddingVertical: 5, fontSize: 9, fontWeight: '800' },
+  body: { color: '#424644', fontSize: 14, lineHeight: 21, marginBottom: 10 },
+  postImage: { width: '100%', height: 250, borderRadius: 14, backgroundColor: '#E7E8E3' },
+  videoTeaser: { height: 140, borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: '#282532', marginBottom: 7 },
+  playIcon: { color: '#FFFFFF', fontSize: 24 },
+  videoTeaserText: { color: '#FFFFFF', fontSize: 12, fontWeight: '700', marginTop: 7 },
+  postActions: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingTop: 11 },
+  actionGroup: { flexDirection: 'row', alignItems: 'center', gap: 16 },
   actionButton: { flexDirection: 'row', alignItems: 'center', gap: 5 },
-  actionIcon: { color: ink, fontSize: 22 },
-  likedIcon: { color: '#EE6F71' },
-  actionCount: { color: '#626669', fontSize: 11, fontWeight: '600' },
-  shareIcon: { color: ink, fontSize: 19, transform: [{ rotate: '-45deg' }] },
-  bookmarkIcon: { color: '#55595C', fontSize: 22 },
+  actionIcon: { color: '#676B68', fontSize: 20 },
+  likedIcon: { color: '#D84D67' },
+  actionCount: { color: muted, fontSize: 11 },
+  shareIcon: { color: '#676B68', fontSize: 18 },
+  bookmarkIcon: { color: '#676B68', fontSize: 19 },
   savedIcon: { color: accent },
-  caption: { color: '#4D5153', fontSize: 13, lineHeight: 19, paddingBottom: 9 },
-  captionName: { color: ink, fontWeight: '700' },
-  postFooter: { borderTopWidth: 1, borderTopColor: '#F1F1EE', paddingTop: 9, flexDirection: 'row', alignItems: 'center' },
-  reactionFaces: { flexDirection: 'row', alignItems: 'center' },
-  reactionMore: { backgroundColor: '#EEEAFB', alignItems: 'center', justifyContent: 'center', marginLeft: -6 },
-  reactionMoreText: { color: accent, fontSize: 8, fontWeight: '800' },
-  reactionCopy: { color: muted, fontSize: 11, marginLeft: 7 },
-  createCard: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, backgroundColor: '#F0EEF9', borderRadius: 18, marginTop: 14 },
-  createIconWrap: { width: 38, height: 38, borderRadius: 13, backgroundColor: '#FFFFFF', alignItems: 'center', justifyContent: 'center' },
-  createIcon: { color: accent, fontSize: 22 },
-  createCopy: { flex: 1 },
-  createTitle: { color: ink, fontSize: 12, fontWeight: '700' },
-  createSubtext: { color: '#77717F', fontSize: 10, marginTop: 3 },
-  createArrow: { color: accent, fontSize: 17 },
-  footerTagline: { color: '#A5A6A1', fontSize: 9, fontWeight: '700', letterSpacing: 1.5, textAlign: 'center', marginTop: 25 },
-  pressed: { opacity: 0.75 },
-  modalSafe: { flex: 1, backgroundColor: paper, paddingHorizontal: 22 },
-  modalHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingTop: 14, paddingBottom: 18 },
-  modalTitle: { color: ink, fontSize: 26, fontWeight: '700', letterSpacing: -0.8, marginTop: 4 },
-  modalClose: { width: 34, height: 34, borderRadius: 17, backgroundColor: '#ECECE7', alignItems: 'center', justifyContent: 'center' },
-  modalCloseText: { color: ink, fontSize: 24, lineHeight: 27 },
-  searchBox: { flexDirection: 'row', alignItems: 'center', gap: 8, height: 44, paddingHorizontal: 13, borderRadius: 13, backgroundColor: '#ECECE7', marginBottom: 12 },
-  searchIcon: { color: muted, fontSize: 23, lineHeight: 24 },
-  searchInput: { flex: 1, color: ink, fontSize: 13, paddingVertical: 0 },
-  messageList: { paddingTop: 5 },
-  messageRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 13, borderBottomWidth: 1, borderBottomColor: '#EBEBE6' },
-  messageCopy: { flex: 1, marginLeft: 12, gap: 5 },
-  messageTopline: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  messageName: { color: ink, fontSize: 13, fontWeight: '700' },
-  messageTime: { color: muted, fontSize: 10 },
-  messagePreview: { color: '#74787A', fontSize: 11 },
-  unreadDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: accent, marginLeft: 8 },
-  inboxFooter: { paddingVertical: 17 },
-  inboxFooterText: { color: muted, fontSize: 11, textAlign: 'center' },
-  composerBox: { flexDirection: 'row', alignItems: 'flex-start', gap: 12, backgroundColor: '#FFFFFF', minHeight: 180, borderRadius: 18, padding: 15, borderWidth: 1, borderColor: '#EFEFEB' },
-  composerInput: { flex: 1, color: ink, fontSize: 15, minHeight: 130, padding: 0 },
-  composerTools: { flexDirection: 'row', gap: 17, paddingTop: 17, paddingBottom: 22 },
-  composerTool: { color: '#696D70', fontSize: 11, fontWeight: '600' },
-  publishButton: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: accent, borderRadius: 14, paddingVertical: 14 },
-  publishButtonDisabled: { opacity: 0.45 },
-  publishText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700' },
-  publishArrow: { color: '#FFFFFF', fontSize: 16 },
-  storyModal: { flex: 1, backgroundColor: '#1C1D22' },
-  storyModalShade: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: '#10101470' },
-  storyModalContent: { flex: 1, paddingHorizontal: 20, justifyContent: 'space-between' },
-  storyModalHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingTop: 12 },
-  storyModalName: { color: '#FFFFFF', fontSize: 15, fontWeight: '700' },
-  storyModalClose: { color: '#FFFFFF', fontSize: 30 },
-  storyModalCenter: { alignItems: 'center', gap: 10 },
-  storyModalEmoji: { color: '#FFFFFF', fontSize: 32 },
-  storyModalPrompt: { color: '#FFFFFF', fontSize: 15, fontWeight: '600', textAlign: 'center' },
-  storyReply: { flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderColor: '#FFFFFF90', borderRadius: 24, paddingHorizontal: 15, marginBottom: 14 },
-  storyReplyInput: { flex: 1, height: 44, color: '#FFFFFF', fontSize: 13 },
-  storyReplySend: { color: '#FFFFFF', fontSize: 20 },
+  notice: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: 10, borderRadius: 10, backgroundColor: '#FFF0F1', marginBottom: 10 },
+  noticeText: { flex: 1, color: '#A33B48', fontSize: 11 },
+  dismiss: { color: '#A33B48', fontSize: 20, paddingHorizontal: 5 },
+  loader: { padding: 30 },
+  emptyCard: { alignItems: 'center', padding: 25, borderRadius: 18, borderWidth: 1, borderColor: '#EFEFEB', backgroundColor: '#FFFFFF', marginTop: 6 },
+  emptyTitle: { color: ink, fontSize: 15, fontWeight: '700', textAlign: 'center' },
+  emptyText: { color: muted, fontSize: 12, lineHeight: 18, textAlign: 'center', marginTop: 7 },
+  emptyAction: { paddingHorizontal: 14, paddingVertical: 9, borderRadius: 11, backgroundColor: accent, marginTop: 13 },
+  emptyActionText: { color: '#FFFFFF', fontSize: 11, fontWeight: '700' },
+  footerTagline: { color: '#A2A49F', fontSize: 9, fontWeight: '700', letterSpacing: 1.5, textAlign: 'center', paddingTop: 23 },
+  sheet: { flex: 1, backgroundColor: paper, paddingHorizontal: 17 },
+  sheetHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 17 },
+  sheetTitle: { color: ink, fontSize: 23, fontWeight: '700', letterSpacing: -0.6, marginTop: 4 },
+  closeButton: { width: 36, height: 36, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: '#ECE8FA' },
+  closeText: { color: accent, fontSize: 23, lineHeight: 26 },
+  commentList: { gap: 12, paddingVertical: 10 },
+  commentRow: { padding: 12, borderRadius: 12, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#EFEFEB' },
+  commentAuthor: { color: ink, fontSize: 12, fontWeight: '700' },
+  commentBody: { color: '#515651', fontSize: 13, lineHeight: 18, marginTop: 4 },
+  errorText: { color: '#A33B48', padding: 10, fontSize: 12, backgroundColor: '#FFF0F1', borderRadius: 9 },
+  commentComposer: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 10 },
+  commentInput: { flex: 1, minHeight: 43, color: ink, paddingHorizontal: 12, borderRadius: 11, borderWidth: 1, borderColor: '#E8E9E4', backgroundColor: '#FFFFFF', fontSize: 13 },
+  sendButton: { paddingHorizontal: 12, paddingVertical: 12, borderRadius: 10, backgroundColor: accent },
+  sendText: { color: '#FFFFFF', fontSize: 11, fontWeight: '700' },
+  notificationRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 11, padding: 13, borderRadius: 13, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#EFEFEB' },
+  notificationDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: accent, marginTop: 5 },
+  notificationCopy: { flex: 1, gap: 5 },
+  notificationText: { color: '#555A56', fontSize: 12, lineHeight: 17 },
+  modeRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingBottom: 12 },
+  modeChip: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 18, backgroundColor: '#ECECE7' },
+  modeChipSelected: { backgroundColor: ink },
+  modeText: { color: '#727679', fontSize: 11, fontWeight: '600' },
+  modeTextSelected: { color: '#FFFFFF' },
+  bodyInput: { minHeight: 126, textAlignVertical: 'top', paddingTop: 12, marginBottom: 10 },
+  fieldInput: { minHeight: 46, color: ink, paddingHorizontal: 12, borderRadius: 11, borderWidth: 1, borderColor: '#E8E9E4', backgroundColor: '#FFFFFF', fontSize: 12, marginBottom: 13 },
+  pickMediaButton: { alignSelf: 'flex-start', paddingHorizontal: 10, paddingVertical: 8, borderRadius: 9, backgroundColor: '#F1EFFA', marginBottom: 10 },
+  selectedMedia: { flexDirection: 'row', alignItems: 'center', gap: 9, marginBottom: 12 },
+  selectedImage: { width: 52, height: 52, borderRadius: 9, backgroundColor: '#E7E8E3' },
+  selectedVideo: { width: 52, height: 52, borderRadius: 9, alignItems: 'center', justifyContent: 'center', backgroundColor: '#51467E' },
+  selectedMediaName: { flex: 1, color: ink, fontSize: 11 },
+  mediaTypeToggle: { alignSelf: 'flex-start', padding: 8, backgroundColor: '#F1EFFA', borderRadius: 8, marginTop: -7, marginBottom: 12 },
+  mediaTypeText: { color: accent, fontSize: 10, fontWeight: '600' },
+  fieldLabel: { color: '#676B68', fontSize: 11, fontWeight: '700', marginBottom: 9 },
+  primaryButton: { minHeight: 48, borderRadius: 13, justifyContent: 'center', alignItems: 'center', backgroundColor: accent, marginTop: 6 },
+  primaryButtonText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700' },
+  disabled: { opacity: 0.6 },
 });
