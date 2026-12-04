@@ -5,7 +5,7 @@ import {
   TabSlot,
 } from 'expo-router/ui';
 import type { TabListProps, TabTriggerSlotProps } from 'expo-router/ui';
-import { Pressable, View, StyleSheet } from 'react-native';
+import { Pressable, View, StyleSheet, useWindowDimensions } from 'react-native';
 
 import { MaxContentWidth, Spacing } from '@/constants/theme';
 
@@ -13,16 +13,22 @@ import { ThemedText } from './themed-text';
 import { ThemedView } from './themed-view';
 
 export default function AppTabs() {
+  const { width } = useWindowDimensions();
+  const isPhone = width < 768;
+
   return (
     <Tabs>
-      <TabSlot style={{ height: '100%' }} />
+      <TabSlot style={{ height: '100%', width: '100%' }} />
       <TabList asChild>
-        <CustomTabList>
+        <CustomTabList isPhone={isPhone}>
           <TabTrigger name="home" href="/" asChild>
             <TabButton>Home</TabButton>
           </TabTrigger>
           <TabTrigger name="explore" href="/explore" asChild>
             <TabButton>Discover</TabButton>
+          </TabTrigger>
+          <TabTrigger name="profile" href="/profile" asChild>
+            <TabButton>Profile</TabButton>
           </TabTrigger>
         </CustomTabList>
       </TabList>
@@ -46,15 +52,21 @@ export function TabButton({ children, isFocused, ref, ...props }: TabTriggerSlot
   );
 }
 
-export function CustomTabList(props: TabListProps) {
-  return (
-    <View {...props} style={styles.tabListContainer}>
-      <ThemedView type="backgroundElement" style={styles.innerContainer}>
-        <ThemedText type="smallBold" style={styles.brandText}>
-          Mosaic
-        </ThemedText>
+export function CustomTabList(props: TabListProps & { isPhone?: boolean }) {
+  const { isPhone, children, ...viewProps } = props;
 
-        {props.children}
+  return (
+    <View {...viewProps} style={[styles.tabListContainer, isPhone && styles.tabListContainerPhone]}>
+      <ThemedView
+        type="backgroundElement"
+        style={[styles.innerContainer, isPhone && styles.innerContainerPhone]}>
+        {!isPhone && (
+          <ThemedText type="smallBold" style={styles.brandText}>
+            Mosaic
+          </ThemedText>
+        )}
+
+        {children}
       </ThemedView>
     </View>
   );
@@ -70,6 +82,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     flexDirection: 'row',
   },
+  tabListContainerPhone: {
+    paddingHorizontal: 8,
+    paddingBottom: 8,
+  },
   innerContainer: {
     paddingVertical: Spacing.two,
     paddingHorizontal: Spacing.five,
@@ -79,6 +95,11 @@ const styles = StyleSheet.create({
     flexGrow: 1,
     gap: Spacing.two,
     maxWidth: MaxContentWidth,
+  },
+  innerContainerPhone: {
+    width: '100%',
+    maxWidth: '100%',
+    justifyContent: 'space-around',
   },
   brandText: {
     marginRight: 'auto',

@@ -133,7 +133,7 @@ export default function HomeScreen() {
           showsVerticalScrollIndicator={false}
           contentContainerStyle={[
             styles.scrollContent,
-            isWide && styles.scrollContentWide,
+            isWide ? styles.scrollContentWide : { maxWidth: width, paddingHorizontal: 12 },
           ]}>
           <View style={styles.header}>
             <View style={styles.brandLockup}>

@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <clipPath id="rounded">
+      <rect width="1024" height="1024" rx="224"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#rounded)">
+    <rect width="1024" height="1024" fill="#F7F4EC"/>
+
+    <path d="M0 0H512V512H0Z" fill="#7158D9"/>
+    <path d="M512 0H1024V512H512Z" fill="#F4A261"/>
+    <path d="M0 512H512V1024H0Z" fill="#64BFA3"/>
+    <path d="M512 512H1024V1024H512Z" fill="#E76F51"/>
+
+    <path d="M512 512L512 0L768 512Z" fill="#9B88E6"/>
+    <path d="M512 512L1024 512L768 768Z" fill="#F7C59F"/>
+    <path d="M512 512L512 1024L256 512Z" fill="#98D8C6"/>
+    <path d="M512 512L0 512L256 256Z" fill="#A99AE7"/>
+
+    <circle cx="512" cy="512" r="190" fill="#F7F4EC"/>
+    <path d="M512 376C436 376 376 436 376 512C376 588 436 648 512 648C588 648 648 588 648 512C648 436 588 376 512 376ZM512 434C555 434 590 469 590 512C590 555 555 590 512 590C469 590 434 555 434 512C434 469 469 434 512 434Z" fill="#202326"/>
+  </g>
+</svg>

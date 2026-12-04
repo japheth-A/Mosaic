@@ -67,7 +67,11 @@ export default function ExploreScreen() {
     <SafeAreaView style={styles.safeArea} edges={['top']}>
       <ScrollView
         style={styles.page}
-        contentContainerStyle={[styles.content, isWide && styles.contentWide]}
+        contentContainerStyle={[
+          styles.content,
+          isCompact && { maxWidth: width, paddingHorizontal: 12 },
+          isWide && styles.contentWide,
+        ]}
         showsVerticalScrollIndicator={false}>
         <View style={styles.header}>
           <View>
